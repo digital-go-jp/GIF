@@ -37,6 +37,27 @@ jobs:
             git archive "$tag" -- . ':(exclude).github' | tar -x -C "pages/$version"
           done
 
+      - name: Vendor diagram libraries (self-hosted)
+        # 図のページで使う Mermaid / svg-pan-zoom を npm から取得し、自サイト（pages/assets/vendor/）から配信する。
+        # バージョンは検証済みの値に固定すること（更新時はここを変更し、experimental で表示確認）。
+        env:
+          MERMAID_VERSION: "11"
+          SVG_PAN_ZOOM_VERSION: "3.6.2"
+        run: |
+          work="$RUNNER_TEMP/vendor"
+          mkdir -p "$work" pages/assets/vendor
+          npm install --prefix "$work" --no-save --no-audit --no-fund --ignore-scripts \
+            "mermaid@${MERMAID_VERSION}" "svg-pan-zoom@${SVG_PAN_ZOOM_VERSION}"
+          cp "$work/node_modules/mermaid/dist/mermaid.min.js"            pages/assets/vendor/
+          cp "$work/node_modules/svg-pan-zoom/dist/svg-pan-zoom.min.js"  pages/assets/vendor/
+          cp "$work/node_modules/mermaid/LICENSE"      pages/assets/vendor/LICENSE-mermaid.txt
+          cp "$work/node_modules/svg-pan-zoom/LICENSE" pages/assets/vendor/LICENSE-svg-pan-zoom.txt
+          echo "mermaid $(node -p "require('$work/node_modules/mermaid/package.json').version")" \
+            > pages/assets/vendor/VERSIONS.txt
+          echo "svg-pan-zoom $(node -p "require('$work/node_modules/svg-pan-zoom/package.json').version")" \
+            >> pages/assets/vendor/VERSIONS.txt
+          cat pages/assets/vendor/VERSIONS.txt
+
       - name: Set up Python
         uses: actions/setup-python@v6
         with:

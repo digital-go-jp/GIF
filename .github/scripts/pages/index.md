@@ -13,7 +13,7 @@
 
 ## リリースファイル
 
-Zip圧縮されたアーカイブ形式で[ダウンロード](https://github.com/JDA-DM/GIF/releases){: .external-link }いただけます。
+Zip圧縮されたアーカイブ形式で[ダウンロード](https://github.com/digital-go-jp/GIF/releases){: .external-link }いただけます。
 
 ## ライセンス
 

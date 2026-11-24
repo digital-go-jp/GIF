@@ -34,9 +34,18 @@ SITE_DEFAULT_KEYWORDS = ["政府相互運用性フレームワーク", "GIF", "�
 # File paths for templates
 SCRIPT_DIR = Path(__file__).parent
 HTML_TEMPLATE_PATH = SCRIPT_DIR / "index_template.html"
+# 図表示用スクリプト（Mermaid / svg-pan-zoom）。.mmd 由来のページにだけ {diagram_scripts} へ挿入する。
+# format() を通さないため、中身は通常の JavaScript として書ける（波括弧の二重化は不要）。
+DIAGRAM_SCRIPTS_PATH = SCRIPT_DIR / "diagram_scripts.html"
 
 # Load templates from files
 HTML_TEMPLATE = HTML_TEMPLATE_PATH.read_text(encoding="utf-8")
+DIAGRAM_SCRIPTS = DIAGRAM_SCRIPTS_PATH.read_text(encoding="utf-8")
+VENDOR_PLACEHOLDER = "__VENDOR__"
+
+# 自サイト配信するライブラリの置き場所（pages/assets/vendor/。ワークフローで npm から取得して配置）
+ASSETS_DIR = "assets"
+VENDOR_DIR = Path(ASSETS_DIR) / "vendor"
 
 # html templates
 HTML_DETAILS = '<li><details{open}><summary><a href="{href}"{current}>{name}</a></summary><ul>{children}</ul></details></li>'
@@ -72,7 +81,7 @@ FILE_LIST_HTML = '''<table role="table" aria-label="ファイル一覧">
 BREADCRUMB_HTML = '<nav class="breadcrumb" aria-label="パンくずリスト">{content}</nav>'
 
 # インデックスに表示しないファイル群。
-SKIP_NAMES = {INDEX_HTML, README_MD, "favicon.ico", "index.md", "sitemap.xml", "ogp.png"}
+SKIP_NAMES = {INDEX_HTML, README_MD, "favicon.ico", "index.md", "sitemap.xml", "robots.txt", "ogp.png", ASSETS_DIR}
 
 
 def build_meta_seo(
@@ -121,7 +130,7 @@ def build_meta_seo(
         f'  <meta property="og:description" content="{esc(description)}">',
         f'  <meta property="og:type" content="{esc(og_type)}">',
         f'  <meta property="og:url" content="{esc(page_url)}">',
-        f'  <meta property="og:image" content="{SITE_BASE_URL}ogp.png"',
+        f'  <meta property="og:image" content="{SITE_BASE_URL}ogp.png">',
         f'  <meta property="og:site_name" content="{esc(SITE_NAME)}">',
         # --- タイトル ---
         f'  <title>{esc(full_title)}</title>',
@@ -220,11 +229,13 @@ def generate_sitemap(releases_root: Path, all_metadata: dict) -> None:
         )
 
     # ルート（バージョン一覧）
-    add_url(releases_root, priority=0.9, lastmod=None)
+    latest = find_latest_version(all_metadata)
+    root_lastmod = str(all_metadata[latest]["release_date"]) if latest else None
+    add_url(releases_root, priority=0.9, lastmod=root_lastmod)
 
     # 各ディレクトリを階層順に処理
     for dir_path in sorted(releases_root.rglob("*")):
-        if not dir_path.is_dir():
+        if not dir_path.is_dir() or _is_assets_dir(dir_path, releases_root):
             continue
         rel_parts = dir_path.relative_to(releases_root).parts
         depth = len(rel_parts)
@@ -253,6 +264,24 @@ def generate_sitemap(releases_root: Path, all_metadata: dict) -> None:
     sitemap_path = releases_root / "sitemap.xml"
     sitemap_path.write_text(xml, encoding="utf-8")
     print(f"  Generated: sitemap.xml")
+
+
+def generate_robots(releases_root: Path) -> None:
+    """pages/robots.txt を生成する（全クロール許可＋サイトマップ通知）。"""
+    robots = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "\n"
+        f"Sitemap: {SITE_BASE_URL}sitemap.xml\n"
+    )
+    (releases_root / "robots.txt").write_text(robots, encoding="utf-8")
+    print("  Generated: robots.txt")
+
+
+def _is_assets_dir(dir_path: Path, releases_root: Path) -> bool:
+    """pages/assets/ 配下（ライブラリ置き場）なら True。ページ生成・サイトマップの対象外。"""
+    rel = dir_path.relative_to(releases_root).parts
+    return bool(rel) and rel[0] == ASSETS_DIR
 
 
 def find_version_dir(dir_path, releases_root):
@@ -356,6 +385,9 @@ def generate_file_list(dir_path, releases_root, all_metadata, is_root=False):
         name = entry.name
         # スキップ対象のチェック
         if name.startswith(".") or name in SKIP_NAMES:
+            continue
+        # Search Console 所有権確認ファイル（googleXXXX.html）は一覧に出さない
+        if is_root and re.fullmatch(r"google[0-9a-f]+\.html", name):
             continue
         # 日付の決定
         if is_root and entry.is_dir():
@@ -481,6 +513,7 @@ def _build_and_write_html(
     page_url: str,
     title: str,
     without_sidebar: bool,
+    with_diagram: bool = False,
 ) -> Path:
     """
     html_body からHTMLファイルを生成して書き出す共通処理。
@@ -506,17 +539,37 @@ def _build_and_write_html(
         all_metadata=all_metadata,
     )
 
+    # <title> / og:title にはバージョンを付けて、バージョン間で同名のページを区別する。
+    #   バージョンのトップ（例: 2.5/index.html）: README の h1 が全バージョン共通のため "… 2.5"
+    #   それ以外（下位フォルダ・図のページ）     : "appendix ｜GIF 2.5"
+    # 本文の h1 と description は変えない（description には既にバージョンが入っている）。
+    head_title = title
+    if version_dir is not None:
+        version = version_dir.name
+        if dir_path == version_dir and out_path.name == INDEX_HTML:
+            if version not in title:
+                head_title = f"{title} {version}"
+        else:
+            head_title = f"{title} ｜GIF {version}"
+
     meta_seo = build_meta_seo(
-        title=title,
+        title=head_title,
         description=_page_description(title, dir_path, releases_root),
         page_url=page_url,
         keywords=_page_keywords(dir_path, releases_root),
     )
 
+    diagram_scripts = ""
+    if with_diagram:
+        # ページ位置からの相対パス（ローカルでファイルを開いた場合も動くように）
+        vendor = Path(os.path.relpath(releases_root / VENDOR_DIR, out_path.parent)).as_posix()
+        diagram_scripts = DIAGRAM_SCRIPTS.replace(VENDOR_PLACEHOLDER, vendor)
+
     output = HTML_TEMPLATE.format(
         meta_seo=meta_seo,
         body=body,
         older_banner=older_banner,
+        diagram_scripts=diagram_scripts,
     )
 
     out_path.write_text(output, encoding="utf-8")
@@ -541,7 +594,7 @@ def convert_mmd_to_html(mmd_path: Path, releases_root: Path, all_metadata: dict)
     html_body = f'<div id="mermaid-wrapper" class="mermaid">\n{safe_mmd}\n</div>'
 
     rel = mmd_path.relative_to(releases_root)
-    page_url = f"{SITE_BASE_URL}/{'/'.join(rel.with_suffix('.html').parts)}"
+    page_url = f"{SITE_BASE_URL}{'/'.join(rel.with_suffix('.html').parts)}"
 
     return _build_and_write_html(
         out_path=mmd_path.with_suffix(".html"),
@@ -552,6 +605,7 @@ def convert_mmd_to_html(mmd_path: Path, releases_root: Path, all_metadata: dict)
         page_url=page_url,
         title=title,
         without_sidebar=True,
+        with_diagram=True,
     )
 
 
@@ -600,16 +654,21 @@ def main():
     all_metadata = load_all_metadata()
 
     print("Converting Mermaid files to HTML...")
+    vendor_root = releases_root / VENDOR_DIR
+    for lib in ("mermaid.min.js", "svg-pan-zoom.min.js"):
+        if not (vendor_root / lib).exists():
+            print(f"  Warning: {VENDOR_DIR / lib} がありません（図のページが表示されません）")
     for mmd_path in sorted(releases_root.rglob("*.mmd")):
         convert_mmd_to_html(mmd_path, releases_root, all_metadata)
 
     print("Generating HTML index files...")
     process_directory(releases_root, releases_root, all_metadata, repo_root=repo_root)
     for dir_path in sorted(releases_root.rglob("*")):
-        if dir_path.is_dir():
+        if dir_path.is_dir() and not _is_assets_dir(dir_path, releases_root):
             process_directory(dir_path, releases_root, all_metadata)
     print("Generating sitemap...")
     generate_sitemap(releases_root, all_metadata)
+    generate_robots(releases_root)
 
     print("Done.")
 
